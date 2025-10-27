@@ -1,5 +1,7 @@
 # LAN Popup Messenger + Connect Four
 
+ChatGPT Link: [https://chatgpt.com/share/68ff9fbb-3004-800c-b742-16df24bece2f](https://chatgpt.com/share/68ff9fbb-3004-800c-b742-16df24bece2f)
+
 A tiny WebSocket relay (Node.js) and a single HTML client that combine a **LAN chat** with a synchronized **Connect Four** game. Rooms are supported. The first client in a room is **Red**, the second is **Yellow**, additional clients are **Spectators**.
 
 ## Features
