@@ -45,7 +45,7 @@ Open `client.html` on two LAN machines. Enter `ws://<server-ip>:8080` and an opt
 - **Notifications do not show**: Click **Enable Notifications** and accept the prompt in the browser.
 
 ## License
-Choose a license (MIT recommended). Create a `LICENSE` file or add one via GitHub UI.
+MIT
 
 ## Acknowledgments
 - `ws` – Fast, simple WebSocket library for Node.js.
