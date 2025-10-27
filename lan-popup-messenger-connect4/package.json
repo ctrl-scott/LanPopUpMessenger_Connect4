@@ -1,0 +1,12 @@
+{
+  "name": "lan-popup-messenger-connect4",
+  "version": "1.0.0",
+  "description": "LAN WebSocket popup messenger with Connect Four game (rooms + roles).",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js 0.0.0.0 8080"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

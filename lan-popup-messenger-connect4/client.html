@@ -1,0 +1,268 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>LAN Popup Messenger + Connect Four</title>
+<style>
+  :root{ --w:560px; --line:#dadada; --card:#f7f7f7; --ok:#0a0; --warn:#b8860b; }
+  body{ font-family: system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial; margin:0; background:#fff; color:#111; }
+  main{ max-width:var(--w); margin:24px auto; padding:0 14px; }
+  h1{ font-size:1.25rem; margin:.25rem 0 .5rem; }
+  .row{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  input, button{ padding:.55rem .7rem; border:1px solid var(--line); border-radius:10px; }
+  input{ flex:1; min-width:160px; }
+  button{ background:#fff; cursor:pointer; }
+  .pill{ font-size:.8rem; padding:.2rem .6rem; border-radius:999px; border:1px solid var(--line); }
+  .ok{ color:var(--ok); border-color:var(--ok); }
+  .warn{ color:var(--warn); border-color:var(--warn); }
+  .card{ background:#f7f7f7; border:1px solid var(--line); border-radius:12px; padding:12px; margin:12px 0; }
+  .log{ background:#000; color:#0f0; border-radius:8px; padding:10px; height:160px; overflow:auto; font:12px/1.45 ui-monospace,Consolas,Menlo,monospace; white-space:pre-wrap; }
+  .msg{ border:1px solid var(--line); border-radius:10px; padding:8px; margin:6px 0; }
+  .me{ background:#eef9ee; }
+  .them{ background:#eef2ff; }
+  .banner{ position:fixed; left:50%; transform:translateX(-50%); top:12px; background:#111; color:#fff; padding:10px 14px; border-radius:999px; box-shadow:0 8px 24px rgba(0,0,0,.2); opacity:0; transition:.25s; pointer-events:none; }
+  .banner.show{ opacity:1; }
+  /* Connect Four board */
+  .c4-wrap{ display:flex; flex-direction:column; align-items:center; gap:8px; }
+  .c4-status{ font-weight:600; }
+  .c4-board{ display:grid; grid-template-columns: repeat(7, 56px); gap:6px; padding:8px; background:#0b5; border-radius:14px; border:1px solid #0a4; }
+  .c4-cell{ width:56px; height:56px; border-radius:50%; background:#fff; display:flex; align-items:center; justify-content:center; box-shadow: inset 0 0 0 2px rgba(0,0,0,.08); }
+  .c4-cell.R{ background:#d22; }
+  .c4-cell.Y{ background:#e5c100; }
+  .c4-col{ cursor:pointer; }
+  .c4-col.disabled{ cursor:not-allowed; opacity:.6; }
+  .c4-legend{ font-size:.9rem; opacity:.85; }
+</style>
+
+<main>
+  <h1>LAN Popup Messenger + Connect Four</h1>
+
+  <div class="row">
+    <span id="state" class="pill warn">Disconnected</span>
+    <span id="roomTag" class="pill">Room: default</span>
+    <span id="roleTag" class="pill">Role: ?</span>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input id="host" placeholder="ws://192.168.1.50:8080" />
+      <input id="room" placeholder="room name (optional)" />
+      <button id="connect">Connect</button>
+      <button id="disconnect" disabled>Disconnect</button>
+      <button id="notify">Enable Notifications</button>
+    </div>
+    <div class="row" style="margin-top:.4rem">
+      <input id="text" placeholder="Type message…" />
+      <button id="send" disabled>Send</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong>Messages</strong>
+    <div id="messages"></div>
+  </div>
+
+  <div class="card">
+    <div class="c4-wrap">
+      <div class="c4-status" id="c4Status">Join with another player. Red goes first.</div>
+      <div class="c4-board" id="c4Board"></div>
+      <div class="row">
+        <button id="c4Reset" disabled>Reset Game</button>
+        <span class="c4-legend">Columns are clickable. Spectators cannot move.</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong>Event Log</strong>
+    <pre id="log" class="log"></pre>
+  </div>
+</main>
+
+<div id="banner" class="banner"></div>
+
+<script>
+(function(){
+  // helpers
+  let $, log, banner;
+  (function(){
+    const byId = id => document.getElementById(id);
+    window.$ = $ = byId;
+    window.log = log = (m)=>{ const el=$('log'); el.textContent += m + "\n"; el.scrollTop = el.scrollHeight; };
+    window.banner = banner = (msg)=>{ const b = $('banner'); b.textContent = msg; b.classList.add('show'); setTimeout(()=> b.classList.remove('show'), 1600); };
+  })();
+
+  // websocket + chat
+  let ws = null, myId = null, currentRoom = "default";
+  function setState(ok){ $('state').textContent = ok ? 'Connected' : 'Disconnected'; $('state').className = 'pill ' + (ok?'ok':'warn'); $('send').disabled = !ok; $('disconnect').disabled = !ok; $('connect').disabled = ok; }
+
+  function addMsg(text, mine, meta){
+    const box = document.createElement('div');
+    box.className = 'msg ' + (mine ? 'me' : 'them');
+    const time = new Date(meta?.at || Date.now()).toLocaleTimeString();
+    const from = mine ? 'me' : (meta?.from || 'peer');
+    box.textContent = `[${time}] ${from}: ${text}`;
+    $('messages').appendChild(box);
+    box.scrollIntoView({ behavior: 'smooth', block:'end' });
+  }
+
+  async function notify(title, body){ try{ if (Notification.permission === 'granted') new Notification(title, { body }); }catch(_){} }
+  $('notify').onclick = async ()=>{ try{ if (Notification.permission !== 'granted') await Notification.requestPermission(); banner('Notifications: ' + Notification.permission); }catch(e){ log('Notification error: ' + e); } };
+
+  $('connect').onclick = ()=>{
+    const url = $('host').value.trim();
+    currentRoom = ($('room').value.trim() || 'default');
+    $('roomTag').textContent = 'Room: ' + currentRoom;
+    if (!/^wss?:\/\//.test(url)) { alert('Enter ws://IP:PORT'); return; }
+
+    ws = new WebSocket(url);
+    ws.onopen = ()=>{ setState(true); log('Connected: ' + url); ws.send(JSON.stringify({ t:'join', room: currentRoom })); };
+    ws.onerror = ()=> log('WebSocket error');
+    ws.onclose = ()=>{ setState(false); log('Disconnected'); c4DisableAll(true); };
+    ws.onmessage = onPacket;
+  };
+  $('disconnect').onclick = ()=>{ try{ ws && ws.close(); }catch(_){ } setState(false); };
+
+  $('send').onclick = ()=>{
+    const text = $('text').value.trim();
+    if (!text || !ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({ t:'say', text }));
+    $('text').value = '';
+  };
+  $('text').addEventListener('keydown', (e)=>{ if (e.key === 'Enter') $('send').click(); });
+
+  function onPacket(ev){
+    let msg=null; try{ msg = JSON.parse(ev.data); }catch{ return; }
+
+    if (msg.t === 'hello'){ myId = msg.id; log('Hello. Your id: ' + myId + '. LAN IPs: ' + (msg.ips||[]).join(', ')); return; }
+    if (msg.t === 'roster'){ log('Room roster: players=' + msg.players.join(',') + ' spectators=' + msg.spectators); updateC4Interact(); return; }
+    if (msg.t === 'role'){
+      const human = msg.role === 'R' ? 'Red' : msg.role === 'Y' ? 'Yellow' : 'Spectator';
+      $('roleTag').textContent = 'Role: ' + human;
+      banner('You are ' + human);
+      updateC4Interact();
+      return;
+    }
+    if (msg.t === 'msg'){
+      const mine = (msg.from === myId);
+      addMsg(msg.text, mine, msg);
+      if (!mine) { banner('New message'); notify('LAN message', msg.text); }
+      return;
+    }
+    if (msg.t === 'game'){
+      if (msg.a === 'move'){ c4ApplyMove(msg.col, msg.by, true); }
+      if (msg.a === 'reset'){ c4Reset(true); }
+      return;
+    }
+  }
+
+  // ===== Connect Four =====
+  const W=7, H=6;
+  const board = []; // [row][col] storing 'R','Y',null; row 0 = bottom
+  let turn = 'R';   // Red starts
+  function boardInit(){
+    for (let r=0; r<H; r++){ board[r] = []; for (let c=0; c<W; c++) board[r][c] = null; }
+  }
+  boardInit();
+
+  const c4 = { boardEl: $('c4Board'), status: $('c4Status'), resetBtn: $('c4Reset') };
+  // Render columns with clickable overlays
+  function renderBoard(){
+    c4.boardEl.innerHTML = '';
+    for (let c=0; c<W; c++){
+      const col = document.createElement('div');
+      col.className = 'c4-col';
+      col.dataset.c = String(c);
+      for (let r=H-1; r>=0; r--){
+        const cell = document.createElement('div');
+        cell.className = 'c4-cell ' + (board[r][c] || '');
+        col.appendChild(cell);
+      }
+      col.addEventListener('click', ()=> onHumanMove(c));
+      c4.boardEl.appendChild(col);
+    }
+    updateC4Status();
+    updateC4Interact();
+  }
+
+  function updateC4Status(){
+    const role = $('roleTag').textContent.replace('Role: ','');
+    const winner = findWinner();
+    if (winner){ c4.status.textContent = (winner === 'D') ? 'Draw.' : (winner === 'R' ? 'Red' : 'Yellow') + ' wins.'; }
+    else { c4.status.textContent = 'Turn: ' + (turn === 'R' ? 'Red' : 'Yellow') + '  |  Your role: ' + role + '. Red goes first.'; }
+  }
+  function c4DisableAll(block){
+    const cols = c4.boardEl.querySelectorAll('.c4-col');
+    cols.forEach(el => el.classList.toggle('disabled', !!block));
+    c4.resetBtn.disabled = !!block;
+  }
+  function updateC4Interact(){
+    const role = $('roleTag').textContent.includes('Red') ? 'R' :
+                 $('roleTag').textContent.includes('Yellow') ? 'Y' :
+                 'S';
+    const winner = findWinner();
+    const isMyTurn = (role !== 'S') && (turn === role) && !winner;
+    const cols = c4.boardEl.querySelectorAll('.c4-col');
+    cols.forEach(el => el.classList.toggle('disabled', !isMyTurn));
+    c4.resetBtn.disabled = (role === 'S');
+  }
+
+  function firstEmptyRow(col){
+    for (let r=0; r<H; r++){ if (!board[r][col]) return r; }
+    return -1;
+  }
+
+  function onHumanMove(col){
+    const role = $('roleTag').textContent.includes('Red') ? 'R' :
+                 $('roleTag').textContent.includes('Yellow') ? 'Y' : 'S';
+    if (role === 'S') return;
+    if (turn !== role) return;
+    if (firstEmptyRow(col) === -1) return;
+    c4ApplyMove(col, role, false);
+    if (ws && ws.readyState === 1){
+      ws.send(JSON.stringify({ t:'game', a:'move', col, by: role }));
+    }
+  }
+
+  function c4ApplyMove(col, by, remote){
+    const r = firstEmptyRow(col);
+    if (r === -1) return;
+    board[r][col] = by;
+    turn = (by === 'R') ? 'Y' : 'R';
+    renderBoard();
+    const winner = findWinner();
+    if (winner){
+      banner(winner === 'D' ? 'Draw' : (winner === 'R' ? 'Red' : 'Yellow') + ' wins');
+    }
+  }
+
+  function findWinner(){
+    const V = (r,c)=> (r>=0 && r<H && c>=0 && c<W) ? board[r][c] : null;
+    const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+    for (let r=0;r<H;r++){
+      for (let c=0;c<W;c++){
+        const cur = V(r,c); if (!cur) continue;
+        for (const [dr,dc] of dirs){
+          let n=1;
+          for (let k=1;k<4;k++){ if (V(r+dr*k, c+dc*k) === cur) n++; else break; }
+          if (n===4) return cur;
+        }
+      }
+    }
+    let filled=0; for (let r=0;r<H;r++) for (let c=0;c<W;c++) if (board[r][c]) filled++;
+    if (filled === W*H) return 'D';
+    return null;
+  }
+
+  function c4Reset(remote){
+    for (let r=0;r<H;r++) for (let c=0;c<W;c++) board[r][c]=null;
+    turn = 'R';
+    renderBoard();
+    if (!remote && ws && ws.readyState === 1){
+      ws.send(JSON.stringify({ t:'game', a:'reset' }));
+    }
+  }
+
+  $('c4Reset').onclick = ()=> c4Reset(false);
+
+  renderBoard();
+})();
+</script>
